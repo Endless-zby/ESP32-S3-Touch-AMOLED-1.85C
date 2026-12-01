@@ -296,22 +296,56 @@ struct ToneGen {
 // exponential decay, which sounds rounder than a plain gated sine.
 struct PromptSeg { uint16_t freq; uint16_t ms; };
 static const PromptSeg kPromptWake[] = {{1046, 110}, {0, 25}, {1568, 190}};
+// "thinking": two soft low notes, quieter than the chime, so a 5 s web search
+// does not feel like the device went deaf.
+static const PromptSeg kPromptThink[] = {{523, 70}, {0, 60}, {659, 90}};
 
 static volatile uint8_t s_promptReq = AUDIO_PROMPT_NONE;
+static volatile bool s_promptCancel = false;
 static volatile bool s_promptBusy = false;
 static const PromptSeg *s_promptSegs = nullptr;
 static const int kPromptSegCount = 3;
 static int s_promptSegIdx = 0;
 static uint32_t s_promptSegMs = 0;
 static float s_promptPhase = 0;
+static float s_promptGain = 1.0f;
+
+// ---- greeting cache (16 kHz mono PCM in PSRAM) ----
+static const int GREET_CAP = 16000 * 6;                 // 6 s
+static int16_t *s_greetPcm = nullptr;
+static int s_greetLen = 0;                              // samples recorded
+static volatile bool s_greetReady = false;
+static volatile uint8_t s_greetCapture = 0;             // 0 off, 1 armed (waiting for far audio), 2 recording
+static int s_greetSilence = 0;                          // consecutive far-silent frames while recording
+static bool s_promptPcmPlay = false; static int s_promptPcmPos = 0;   // replay state (after the chime)
 
 void audio_prompt(uint8_t kind) { s_promptReq = kind; }
 bool audio_prompt_busy() { return s_promptBusy; }
+void audio_prompt_cancel() { s_promptCancel = true; }
+void audio_greeting_capture_begin() {
+  if (!s_greetPcm) s_greetPcm = (int16_t *)heap_caps_malloc(GREET_CAP * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  if (!s_greetPcm) return;
+  s_greetReady = false; s_greetLen = 0; s_greetSilence = 0; s_greetCapture = 1;
+}
+void audio_greeting_capture_abort() { if (s_greetCapture) { s_greetCapture = 0; s_greetLen = 0; Serial.println("[AUDIO] greeting capture aborted"); } }
+bool audio_greeting_ready() { return s_greetReady && s_greetPcm && s_greetLen >= 16000 * 3 / 5; }
+void audio_greeting_clear() { s_greetReady = false; s_greetLen = 0; s_greetCapture = 0; }
 
 // Render one 20 ms frame of the active prompt; returns false when finished.
 static bool prompt_render(int16_t *out) {
   if (!s_promptSegs) return false;
-  if (s_promptSegIdx >= kPromptSegCount) { s_promptSegs = nullptr; return false; }
+  if (s_promptSegIdx >= kPromptSegCount) {
+    // chime finished: stream the cached greeting if one was requested
+    if (s_promptPcmPlay && s_greetPcm && s_promptPcmPos < s_greetLen) {
+      int n = min(FRAME_16K, s_greetLen - s_promptPcmPos);
+      memcpy(out, s_greetPcm + s_promptPcmPos, n * sizeof(int16_t));
+      if (n < FRAME_16K) memset(out + n, 0, (FRAME_16K - n) * sizeof(int16_t));
+      s_promptPcmPos += n;
+      return s_promptPcmPos < s_greetLen;
+    }
+    s_promptPcmPlay = false;
+    s_promptSegs = nullptr; return false;
+  }
   const PromptSeg &seg = s_promptSegs[s_promptSegIdx];
   const uint32_t segMs = seg.ms;
   memset(out, 0, FRAME_16K * sizeof(int16_t));
@@ -324,14 +358,14 @@ static bool prompt_render(int16_t *out) {
       if (t < 5) env = t / 5.0f;
       else { float u = 1.f - (float)t / (float)segMs; if (u < 0.f) u = 0.f; env = u * u; }
       const float v = sinf(s_promptPhase) + 0.30f * sinf(2.f * s_promptPhase);
-      out[i] = (int16_t)(v * 6200.0f * env);
+      out[i] = (int16_t)(v * 6200.0f * s_promptGain * env);
       s_promptPhase += w;
       if (s_promptPhase > 2 * (float)M_PI) s_promptPhase -= 2 * (float)M_PI;
     }
   }
   s_promptSegMs += FRAME_MS;
   if (s_promptSegMs >= segMs) { s_promptSegIdx++; s_promptSegMs = 0; s_promptPhase = 0; }
-  return s_promptSegIdx < kPromptSegCount;
+  return s_promptSegIdx < kPromptSegCount || (s_promptPcmPlay && s_promptPcmPos < s_greetLen);
 }
 
 // ---------------------------------------------------------------------------
@@ -556,6 +590,8 @@ static void audio_task(void *) {
       // a prompt never survives a mode change (a call can start mid-chime)
       s_promptSegs = nullptr;
       s_promptBusy = false;
+      s_promptPcmPlay = false;
+      if (m != AUDIO_VOICE) s_greetCapture = 0;   // recording only happens in voice mode
 #if BOARD_V2
       // Wake listening runs with the speaker silent, so the microphone can run at
       // full analogue gain; restore the call-tuned PGA as soon as a call starts.
@@ -593,15 +629,30 @@ static void audio_task(void *) {
     if (s_promptReq != AUDIO_PROMPT_NONE) {
       const uint8_t kind = s_promptReq;
       s_promptReq = AUDIO_PROMPT_NONE;
-      if (m == AUDIO_IDLE) {
+      if (m == AUDIO_IDLE && (kind == AUDIO_PROMPT_WAKE || kind == AUDIO_PROMPT_WAKE_GREET)) {
         s_promptSegs = kPromptWake;
+        s_promptGain = 1.0f;
+        s_promptPcmPlay = (kind == AUDIO_PROMPT_WAKE_GREET) && audio_greeting_ready();
+        s_promptPcmPos = 0;
         s_promptSegIdx = 0;
         s_promptSegMs = 0;
         s_promptPhase = 0;
         s_promptBusy = true;
         pa_enable(true);
-        Serial.printf("[AUDIO] prompt %u start\n", (unsigned)kind);
+        Serial.printf("[AUDIO] prompt %u start%s\n", (unsigned)kind, s_promptPcmPlay ? " (+cached greeting)" : "");
+      } else if (m == AUDIO_VOICE && kind == AUDIO_PROMPT_THINKING && !s_promptSegs) {
+        s_promptSegs = kPromptThink;
+        s_promptGain = 0.45f;
+        s_promptPcmPlay = false;
+        s_promptSegIdx = 0;
+        s_promptSegMs = 0;
+        s_promptPhase = 0;
+        s_promptBusy = true;
       }
+    }
+    if (s_promptCancel) {
+      s_promptCancel = false;
+      if (m == AUDIO_VOICE && s_promptSegs) { s_promptSegs = nullptr; s_promptBusy = false; }
     }
 
     if (m == AUDIO_IDLE) {
@@ -749,6 +800,28 @@ static void audio_task(void *) {
           }
         }
         if (gotFar) s_spkLevel = level_of(spk16, FRAME_16K);
+        // "thinking" tone: only in the gaps, never over the reply
+        if (!gotFar && s_promptSegs) {
+          const bool more = prompt_render(spk16);
+          gotFar = true;
+          s_spkLevel = level_of(spk16, FRAME_16K);
+          if (!more) { s_promptSegs = nullptr; s_promptBusy = false; }
+        }
+        // greeting cache: record the first far-end burst, stop after 400 ms of silence
+        if (s_greetCapture) {
+          if (gotFar && !s_promptSegs) {
+            if (s_greetLen + FRAME_16K <= GREET_CAP) {
+              memcpy(s_greetPcm + s_greetLen, spk16, sizeof(spk16));
+              s_greetLen += FRAME_16K;
+              s_greetCapture = 2; s_greetSilence = 0;
+            } else { s_greetCapture = 0; s_greetLen = 0; Serial.println("[AUDIO] greeting too long for the cache"); }
+          } else if (s_greetCapture == 2 && ++s_greetSilence >= 20) {
+            // (silent frames were never appended, so nothing to trim)
+            s_greetCapture = 0;
+            s_greetReady = s_greetLen >= 16000 * 3 / 5;
+            Serial.printf("[AUDIO] greeting cached: %d ms\n", s_greetLen / 16);
+          }
+        }
       } else {
         downsample(src, mic8, dsHist);
         for (int i = 0; i < FRAME_8K; i++) {

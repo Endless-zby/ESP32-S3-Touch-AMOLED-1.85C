@@ -493,6 +493,13 @@ bool WebSocketsClient::isConnected(void) {
     return (_client.status == WSC_CONNECTED);
 }
 
+int WebSocketsClient::rxAvailable(void) {
+    if(_client.status != WSC_CONNECTED || !_client.tcp) {
+        return 0;
+    }
+    return _client.tcp->available();
+}
+
 bool WebSocketsClient::writable(void) {
     if(_client.status != WSC_CONNECTED || !_client.tcp) {
         return false;

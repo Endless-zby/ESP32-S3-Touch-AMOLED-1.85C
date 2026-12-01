@@ -82,6 +82,12 @@ for ev, n in events(5):
 
 send({"type": "conversation.item.create", "item": {"type": "message", "role": "user",
       "content": [{"type": "input_text", "text": "（客人刚唤醒了设备）"}]}})
+if os.environ.get("ASSIST_ITEM"):
+    send({"type": "conversation.item.create", "item": {"type": "message", "role": "assistant",
+          "content": [{"type": "output_text", "text": os.environ["ASSIST_ITEM"]}]}})
+    for ev, n in events(3):
+        if ev.get("type") in ("conversation.item.created", "error"):
+            print("assistant item ->", ev.get("type"), (ev.get("error") or {}).get("message", "")); break
 send({"type": "response.create", "response": {
     "instructions": f"请用大约{want}秒钟，连续介绍一下酒店客房里常见的设施和服务，不要停顿，不要列表。"}})
 t0 = None; audio = 0.0; frames = 0; last_print = 0.0; gaps = []

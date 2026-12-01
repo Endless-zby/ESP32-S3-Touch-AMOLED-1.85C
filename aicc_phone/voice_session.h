@@ -15,7 +15,7 @@ enum State { VS_OFF = 0, VS_CONNECTING, VS_READY, VS_ERROR };
 
 struct Event {
   enum Kind { NONE = 0, CONNECTED, FAILED, CLOSED, USER_SPEECH_START, USER_SPEECH_STOP,
-              TOOL_CALL, RESPONSE_DONE } kind = NONE;
+              TOOL_CALL, RESPONSE_STARTED, RESPONSE_DONE } kind = NONE;
   String text;        // FAILED: reason
   String toolName;    // TOOL_CALL
   String toolArgs;    // TOOL_CALL (JSON string)
@@ -32,6 +32,12 @@ struct Config {
   uint32_t outRate = 24000;   // expected PCM rate of response.audio.delta
   String toolsJson;     // JSON array of tool definitions
   bool enableSearch = false;  // 联网搜索: session.update enable_search
+  // Cached greeting (GREETING_CACHE): the device already played the greeting
+  // from its cache, so instead of asking for one, seed the conversation with
+  // the user wake turn and this assistant line. `greeting` is ignored then.
+  String seedAssistantText;
+  // Remember the transcript of the first reply (the greeting) for the cache.
+  bool captureGreetingText = false;
 };
 
 bool begin(const Config &cfg);   // connect + configure the session (async)
@@ -59,6 +65,10 @@ uint32_t playbackRate();
 
 // activity timestamp (millis) for the idle timer
 uint32_t lastUserSpeechMs();
+
+// Transcript of this session's first reply when captureGreetingText was set
+// (empty until response.audio_transcript.done arrived).
+String greetingTranscript();
 
 // ms since the last successful input_audio_buffer.append (0 on a fresh session).
 // A healthy session appends every ~40 ms, so a large value means the uplink is
