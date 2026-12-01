@@ -109,9 +109,6 @@
 #define VOICE_OUTPUT_FORMAT  "mp3"
 #define VOICE_TURN_DETECTION "server_vad"       // smart_turn_v2 silently drops fragments as "turn_invalid"; server_vad answers every utterance
 #define VOICE_CONNECT_TIMEOUT_MS 15000
-#define VOICE_THINK_TONE_MS  1500        // no reply this long after the guest stops talking -> soft "thinking" tone (联网搜索 takes 4-7 s)
-#define GREETING_CACHE       1           // replay the first greeting's audio instantly on later wakes (see assistant.cpp)
-#define KB_QUERY_MAX_BYTES   2800        // cap on one query_hotel_info result handed to the model
 #define VOICE_PREROLL_MS     240
 
 #define AP_SSID_PREFIX "AICC-Phone-"

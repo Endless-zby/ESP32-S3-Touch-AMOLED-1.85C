@@ -30,20 +30,10 @@ void audio_click();                       // short key click
 // is only switched on briefly.
 enum AudioPrompt {
   AUDIO_PROMPT_NONE = 0,
-  AUDIO_PROMPT_WAKE,        // rising two-note chime (idle mode)
-  AUDIO_PROMPT_WAKE_GREET,  // chime, then the cached greeting PCM (idle mode; falls back to the chime alone)
-  AUDIO_PROMPT_THINKING,    // soft two-note "working on it" tone, mixed into the voice session while the reply is pending
+  AUDIO_PROMPT_WAKE,     // rising two-note chime
 };
 void audio_prompt(uint8_t kind);
 bool audio_prompt_busy();
-void audio_prompt_cancel();               // stop a THINKING tone early (the reply has started)
-// Greeting cache: while the first reply of a session plays, the audio task can
-// record the 16 kHz PCM it sends to the speaker; later wakes replay it at once
-// (AUDIO_PROMPT_WAKE_GREET) while the cloud session is still connecting.
-void audio_greeting_capture_begin();      // arm: record the next far-end burst in voice mode
-void audio_greeting_capture_abort();      // discard an unfinished recording (barge-in, second reply)
-bool audio_greeting_ready();              // a complete greeting (>= 0.6 s) is cached
-void audio_greeting_clear();
 // Current local esp_vad state on the echo-cancelled signal (true = speech).
 // UI only: interruptions are decided by the server (xiaozhi-esp32 does the same).
 bool audio_vad_state();

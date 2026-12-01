@@ -21,14 +21,6 @@ void begin();                       // call once after Wi-Fi connects; no-op wit
 void refresh();                     // force a re-fetch (settings changed)
 bool ready();                       // text available
 const String &text();               // compacted knowledge text (empty when not ready)
-// Short prompt material (a few hundred bytes): the 酒店基础信息 lines plus the
-// list of section names the model can query with query_hotel_info.
-const String &overview();
-// Keyword retrieval for the query_hotel_info tool: the best-matching lines for
-// `question` (CJK bigrams + ASCII words, a small synonym table) and the model's
-// explicit `keywords` (space/、 separated). Appends at most maxBytes to `out`
-// and returns the number of lines found (0 = nothing relevant).
-int query(const String &question, const String &keywords, String &out, size_t maxBytes);
 size_t rawBytes();                  // size of the last HTTP body (diagnostics)
 uint32_t fetchedAtMs();             // millis() of the last successful fetch, 0 = never
 const char *status();               // short human-readable state for the web page / log

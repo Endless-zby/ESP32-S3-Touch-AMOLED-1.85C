@@ -41,8 +41,6 @@ Stats s_st = {};
 // ---- mic ring: 16 kHz int16, 2 s (oldest dropped beyond 800 ms of backlog) ----
 const int MIC_CAP = 16000 * 2;
 const int MIC_MAX_BACKLOG = 16000 * 4 / 5;   // 800 ms
-String s_greetText;                 // transcript of the first reply (greeting cache)
-bool s_captureGreet = false;
 int16_t *s_mic = nullptr; int s_micHead = 0, s_micCount = 0;
 // ---- play ring: int16 at outRate, 4 s ----
 int s_playCap = 0;
@@ -308,14 +306,7 @@ void handleMessage(const char *js, size_t len) {
   }
   // The reply text is not shown on screen any more (labelling it forced a full
   // CJK re-layout several times a second); the deltas are simply ignored.
-  if (type == "response.audio_transcript.done") {
-    if (s_captureGreet) {
-      s_captureGreet = false;
-      String t; if (jsonString(js, "transcript", t, 400) && t.length()) { s_greetText = t; Serial.printf("[VOICE] greeting text cached: %s\n", t.c_str()); }
-    }
-    return;
-  }
-  if (type == "response.audio_transcript.delta") return;
+  if (type == "response.audio_transcript.delta" || type == "response.audio_transcript.done") return;
   if (type == "session.created") {
     String upd = sessionUpdateJson();
     Serial.printf("[VOICE] >> session.update %u B\n", (unsigned)upd.length());
@@ -330,18 +321,7 @@ void handleMessage(const char *js, size_t len) {
     s_lastSendMs = millis();
     Serial.printf("[VOICE] session ready (%u bytes) heap=%u: %.200s\n", (unsigned)len, (unsigned)ESP.getFreeHeap(), js);
     postEvent(Event::CONNECTED);
-    if (s_cfg.seedAssistantText.length()) {
-      // The greeting already played from the device cache: give the model the
-      // same conversation state without generating (or paying for) a reply.
-      // Verified against the live API: assistant items need content type output_text.
-      queueSend("{\"type\":\"conversation.item.create\",\"item\":{\"type\":\"message\",\"role\":\"user\","
-                "\"content\":[{\"type\":\"input_text\",\"text\":\"（客人刚唤醒了设备）\"}]}}");
-      queueSend("{\"type\":\"conversation.item.create\",\"item\":{\"type\":\"message\",\"role\":\"assistant\","
-                "\"content\":[{\"type\":\"output_text\",\"text\":\"" + jsonEscape(s_cfg.seedAssistantText) + "\"}]}}");
-    } else if (s_cfg.greeting.length()) {
-      s_captureGreet = s_cfg.captureGreetingText;
-      requestResponse(s_cfg.greeting);
-    }
+    if (s_cfg.greeting.length()) requestResponse(s_cfg.greeting);
     return;
   }
   if (type == "input_audio_buffer.speech_started") {
@@ -360,7 +340,14 @@ void handleMessage(const char *js, size_t len) {
     if (s_retryCreate) { s_retryCreate = false; queueSend("{\"type\":\"response.create\"}"); }
     return;
   }
-  if (type == "response.created") { s_responseActive = true; s_dropAudio = false; postEvent(Event::RESPONSE_STARTED); return; }
+  if (type == "response.created") {
+    s_responseActive = true; s_dropAudio = false;
+    // A flush requested while nothing was parked (the usual case: the guest spoke,
+    // the reply ended, a new one starts) must not eat the first delta of the NEW
+    // reply; that clipped the first syllable of every answer. Apply it now.
+    if (s_mp3Flush) { s_mp3Flush = false; s_mp3Head = s_mp3Len = 0; }
+    return;
+  }
   if (type == "response.done") {
     s_responseActive = false;
     s_dropAudio = false;      // the cancelled response is over; nothing to mute for it
@@ -530,10 +517,7 @@ void voiceTask(void *) {
   // While the session runs, let malloc() of 2 KB+ come from PSRAM (default is
   // 4 KB+ internal first). mbedTLS record buffers and the lwIP/WS copies are the
   // big internal-RAM consumers; audio DMA and WiFi keep their own internal pools.
-  // (mbedTLS itself is built with INTERNAL_MEM_ALLOC in this core, so its 2x16 KB
-  // record buffers stay internal whatever we set here; 1 KB moves the WS/String
-  // copies out.)
-  heap_caps_malloc_extmem_enable(1024);
+  heap_caps_malloc_extmem_enable(2048);
   String url = "/api-ws/v1/realtime?model=" + s_cfg.model;
   String hdr = "Authorization: Bearer " + s_cfg.apiKey;
   s_ws.setExtraHeaders(hdr.c_str());
@@ -566,8 +550,7 @@ void voiceTask(void *) {
       bool ok = true;
       if (s_ws.isConnected()) ok = s_ws.sendTXT(js->c_str(), js->length());
       if (js->length() < 80) Serial.printf("[VOICE] >> %s\n", js->c_str());
-      else if (!ok) Serial.printf("[VOICE] >> send FAILED (%u B) int=%u largest=%u: %.80s\n", (unsigned)js->length(),
-                                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), js->c_str());
+      else if (!ok) Serial.printf("[VOICE] >> send FAILED (%u B)\n", (unsigned)js->length());
       delete js;
     }
     if (s_sessionReady && s_ws.isConnected()) {
@@ -635,7 +618,6 @@ bool VoiceSession::begin(const Config &cfg) {
     if (!s_mp3Buf || !s_pcmOut || !s_mp3) { Serial.println("[VOICE] mp3 decoder alloc failed, using pcm16"); s_outMp3 = false; }
   }
   s_mp3Len = 0; s_mp3Head = 0; s_mp3Flush = false;
-  s_greetText = String(); s_captureGreet = false;
   if (!s_mic || !s_play || !s_frag) { Serial.println("[VOICE] buffer alloc failed"); return false; }
   if (!cfg.apiKey.length()) { Serial.println("[VOICE] no API key configured"); s_state = VS_ERROR; postEvent(Event::FAILED, "no api key"); return false; }
   ringsReset();
@@ -768,7 +750,6 @@ int VoiceSession::popPlay(int16_t *out, int n) {
 bool VoiceSession::playbackActive() { return s_playing || s_playCount >= s_prerollSamples; }
 uint32_t VoiceSession::playbackRate() { return s_cfg.outRate; }
 uint32_t VoiceSession::lastUserSpeechMs() { return s_lastUser; }
-String VoiceSession::greetingTranscript() { return s_greetText; }
 
 uint32_t VoiceSession::uplinkStallMs() {
   if (!s_lastSendMs) return 0;

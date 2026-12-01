@@ -29,41 +29,7 @@ uint32_t s_lastSpeakingUi = 0;
 uint8_t s_stallRetries = 0;    // uplink stall -> session restarts in a row
 uint8_t s_failedRetries = 0;   // connect failures -> immediate retries
 
-// "thinking" tone: the guest stopped talking (or a tool result went back) and
-// no reply has started yet. Web search takes 4-7 s of silence otherwise.
-bool s_awaitingReply = false;
-uint32_t s_awaitSince = 0;
-bool s_thinkToneOn = false;
-
-// Greeting cache (GREETING_CACHE): first wake of the boot records the greeting
-// (audio in audio.cpp, text here); later wakes replay it from the chime on,
-// while the cloud session is still connecting, and seed the model with the text.
-String s_greetCachedText;
-uint8_t s_greetCapState = 0;   // 0 not this session, 1 recording the first reply, 2 done/abandoned
-const char *kWakeGreeting = "请用一句话向客人问好，并问他想聊点什么或需要什么帮忙，不超过15个字。";
-
-String jsonQuote(const String &s) {
-  String o; o.reserve(s.length() + 8);
-  for (size_t i = 0; i < s.length(); i++) {
-    char c = s[i];
-    if (c == '"' || c == '\\') { o += '\\'; o += c; }
-    else if (c == '\n') o += "\\n";
-    else if (c == '\r') continue;
-    else if ((uint8_t)c < 0x20) o += ' ';
-    else o += c;
-  }
-  return o;
-}
-
-// Only with a hotel knowledge base loaded (appended to kToolsJsonBody).
-const char *kKbToolJson =
-   ",{\"type\":\"function\",\"name\":\"query_hotel_info\",\"description\":\"查询本酒店的资料库（早餐与退房时间、房型房价、设施与服务、餐厅与菜单、洗衣价格、会议宴会、停车、Wi-Fi、周边交通、送物与可借物品清单等）。客人问到任何关于这家酒店的事，先调用它拿到资料再回答，不要凭印象猜；结果为空就坦率说不清楚并建议找前台。\","
-     "\"parameters\":{\"type\":\"object\",\"properties\":{"
-       "\"question\":{\"type\":\"string\",\"description\":\"客人的问题原话或一句话概括\"},"
-       "\"keywords\":{\"type\":\"string\",\"description\":\"2到4个检索关键词，用空格分开，用资料里可能出现的说法，例如“早餐 供应时间”“洗衣 衬衫 价格”“牙刷 送物”\"}},"
-     "\"required\":[\"question\"]}}";
-
-const char *kToolsJsonBody =
+const char *kToolsJson =
   "["
    "{\"type\":\"function\",\"name\":\"set_volume\",\"description\":\"调节这台话机扬声器的播放音量。只要客人的话涉及声音大小就必须立即调用，不要只口头答应。触发例子：大声点、小声一点、太吵了、声音太大、听不清、你说话轻一点、再响一点、静音、别出声、音量调到60、调成一半、最大声、小一点点。注意：这调的是本机喇叭音量，不是让你改变说话语气。\","
      "\"parameters\":{\"type\":\"object\",\"properties\":{"
@@ -78,14 +44,14 @@ const char *kToolsJsonBody =
    "{\"type\":\"function\",\"name\":\"get_time\",\"description\":\"查询这台话机的当前日期和时间（北京时间，年月日时分秒和星期）。客人问现在几点、今天几号、今天星期几、现在是什么时候等与当前时间日期有关的问题时调用，拿到结果后用口语把时间说给客人。不要自己编时间。\","
      "\"parameters\":{\"type\":\"object\",\"properties\":{}}},"
    "{\"type\":\"function\",\"name\":\"end_conversation\",\"description\":\"结束本次对话并让设备休眠。客人明确表示不再需要帮助时调用，例子：再见、拜拜、没事了、就这样、不用了、谢谢不用了、可以了、好了没别的事了、挂了吧。调用前先简短道个别（如“好的，有需要再叫我”）再调用。\","
-     "\"parameters\":{\"type\":\"object\",\"properties\":{}}}";
-  // (closed with "]" in startSession, after the optional knowledge-base tool)
+     "\"parameters\":{\"type\":\"object\",\"properties\":{}}}"
+  "]";
 
 String buildInstructions() {
   const bool kb = HotelKB::ready();
-  const String &kbOverview = HotelKB::overview();
+  const String &kbText = HotelKB::text();
   String s;
-  s.reserve(2400 + g_settings.aiExtra.length() + (kb ? kbOverview.length() + 64 : 0));
+  s.reserve(2200 + g_settings.aiExtra.length() + (kb ? kbText.length() + 64 : 0));
   s += "你是放在酒店客房里的智能语音助手“小安”，就在客人手边的圆形小话机里。";
   s += "你知识面很广，能像一位见多识广的朋友那样聊天：生活常识与实用技巧、饮食与健康常识、历史、经济与金融常识、"
        "人文与艺术、天文与地理、自然科学与技术、旅行见闻、语言学习，也能做简单计算、翻译、润色句子、出主意、讲个段子。";
@@ -99,9 +65,8 @@ String buildInstructions() {
   if (kb) {
     // With a knowledge base the assistant answers hotel questions itself and
     // only dials the desk for things that need a person or an action.
-    s += "5）关于本酒店的问题（早餐与退房时间、房型房价、设施、餐厅与菜单、洗衣价格、周边交通、Wi-Fi、服务项目与价格、能送什么能借什么等），"
-         "先调用 query_hotel_info 查资料，再根据查到的内容用自己的话口语化回答，只说客人问到的那一两条，不要整段照念，也不要凭印象猜。"
-         "查不到就坦率说不清楚并建议找前台。酒店名称、地址、电话见下面的基础信息，可直接说。"
+    s += "5）关于本酒店的问题（早餐与退房时间、房型房价、设施、餐厅、周边交通、Wi-Fi、服务项目与价格等），"
+         "优先根据下面的【酒店知识库】直接回答，不要推给前台。知识库里没有的，坦率说不清楚并建议找前台。"
          "需要有人上门或实际办理的事（送物、维修、投诉、叫车、打扫、加床、退房结账），或客人明确说要找前台/找人工/叫服务员，调用 call_front_desk。"
          "接通前告诉客人正在为他接通前台，然后不要再说话。";
   } else {
@@ -115,9 +80,8 @@ String buildInstructions() {
        "不要用“1）2）”“第一第二”分点，不要用括号和符号。";
   if (g_settings.aiExtra.length()) { s += "9）本机已知的一些环境信息，需要时自然使用："; s += g_settings.aiExtra; }
   if (kb) {
-    s += "\n【本酒店基础信息】\n";
-    s += kbOverview;
-    s += "\n其余细节都在资料库里，用 query_hotel_info 查。";
+    s += "\n【酒店知识库】以下是本酒店的资料，格式为“章节/字段: 内容”，回答时只取客人问到的那一两条，用自己的话口语化地说，不要整段照念：\n";
+    s += kbText;
   }
   return s;
 }
@@ -141,7 +105,7 @@ void goSleep() {
   enterState(AS_SLEEP);
 }
 
-bool startSession(const char *greeting, const String &seedAssistant = String(), bool captureGreeting = false) {
+bool startSession(const char *greeting) {
   if (WiFi.status() != WL_CONNECTED) { ui_toast(STR_NO_NETWORK, 2500); return false; }
   if (g_settings.aiKey.length() == 0) { ui_toast(STR_AI_NO_KEY, 3000); return false; }
   VoiceSession::Config c;
@@ -152,15 +116,8 @@ bool startSession(const char *greeting, const String &seedAssistant = String(), 
   c.instructions = buildInstructions();
   c.greeting = greeting ? greeting : "";
   c.outRate = g_settings.aiOutRate;
-  c.toolsJson = kToolsJsonBody;
-  if (HotelKB::ready()) c.toolsJson += kKbToolJson;
-  c.toolsJson += "]";
+  c.toolsJson = kToolsJson;
   c.enableSearch = g_settings.aiSearch;
-  c.seedAssistantText = seedAssistant;
-  c.captureGreetingText = captureGreeting;
-  s_greetCapState = captureGreeting ? 1 : 0;
-  if (captureGreeting) audio_greeting_capture_begin();
-  s_awaitingReply = false; s_thinkToneOn = false;
   ui_face_caption(STR_AI_CONNECTING);
   ui_face_set_expr(EX_CONNECTING);
   Serial.printf("[ASSIST] starting session, heap=%u min=%u\n", (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap());
@@ -171,21 +128,14 @@ bool startSession(const char *greeting, const String &seedAssistant = String(), 
   return true;
 }
 
-void wakeUp(bool chime, const char *greeting, bool useCache = false) {
+void wakeUp(bool chime, const char *greeting) {
   WakeWord::setListening(false);      // the session owns the microphone now
   ui_screen_sleep(false);
   ui_show_face();
   ui_face_set_expr(EX_ATTENTIVE);
-#if GREETING_CACHE
-  const bool cached = useCache && chime && audio_greeting_ready() && s_greetCachedText.length();
-  const bool capture = useCache && chime && !cached;
-#else
-  const bool cached = false, capture = false;
-#endif
-  if (chime) audio_prompt(cached ? AUDIO_PROMPT_WAKE_GREET : AUDIO_PROMPT_WAKE);
-  if (cached) Serial.println("[ASSIST] wake: replaying cached greeting");
+  if (chime) audio_prompt(AUDIO_PROMPT_WAKE);
   enterState(AS_WAKING);
-  if (!startSession(cached ? "" : greeting, cached ? s_greetCachedText : String(), capture)) {
+  if (!startSession(greeting)) {
     s_failedAt = millis();
     enterState(AS_FAILED);
   }
@@ -268,14 +218,6 @@ void runTool(const VoiceSession::Event &ev) {
                ti.tm_year + 1900, ti.tm_mon + 1, ti.tm_mday, ti.tm_hour, ti.tm_min, ti.tm_sec, wd[ti.tm_wday]);
       out = b;
     }
-  } else if (ev.toolName == "query_hotel_info") {
-    String q = argStr(ev.toolArgs, "question"), k = argStr(ev.toolArgs, "keywords");
-    String info;
-    const uint32_t t0 = millis();
-    int n = HotelKB::query(q, k, info, KB_QUERY_MAX_BYTES);
-    Serial.printf("[ASSIST] query_hotel_info q=\"%s\" k=\"%s\" -> %d lines, %u B in %lu ms\n", q.c_str(), k.c_str(), n, (unsigned)info.length(), (unsigned long)(millis() - t0));
-    if (n > 0) out = "{\"ok\":true,\"found\":" + String(n) + ",\"info\":\"" + jsonQuote(info) + "\"}";
-    else out = "{\"ok\":true,\"found\":0,\"info\":\"资料库里没有相关内容\"}";
   } else if (ev.toolName == "end_conversation") {
     out = "{\"ok\":true}";
     // Sleep once the goodbye has actually played (AS_SESSION handles it), so a
@@ -285,7 +227,6 @@ void runTool(const VoiceSession::Event &ev) {
     out = "{\"ok\":false,\"error\":\"unknown tool\"}";
   }
   VoiceSession::sendToolResult(ev.callId, out);
-  s_awaitingReply = true; s_awaitSince = millis();   // the follow-up reply may take a moment
 }
 
 void doDial() {
@@ -318,7 +259,7 @@ void assistant_on_wake_word() {
   if (s_state == AS_CALL) return;
   if (s_state == AS_SESSION || s_state == AS_WAKING) return;   // already up
   s_failedRetries = 0;
-  wakeUp(true, kWakeGreeting, true);
+  wakeUp(true, "请用一句话向客人问好，并问他想聊点什么或需要什么帮忙，不超过15个字。");
 }
 
 void assistant_on_user_wake() {
@@ -398,32 +339,17 @@ void assistant_loop() {
       case VoiceSession::Event::USER_SPEECH_START:
         s_lastActivity = now;
         ui_face_set_expr(EX_USER_SPEAKING);
-        s_awaitingReply = false;
-        if (s_thinkToneOn) { audio_prompt_cancel(); s_thinkToneOn = false; }
-        if (s_greetCapState == 1) { audio_greeting_capture_abort(); s_greetCapState = 2; }   // greeting interrupted: not cacheable
         break;
       case VoiceSession::Event::USER_SPEECH_STOP:
         s_lastActivity = now;
         ui_face_set_expr(EX_THINKING);
-        s_awaitingReply = true; s_awaitSince = now;
         break;
       case VoiceSession::Event::TOOL_CALL:
         s_lastActivity = now;
-        if (s_greetCapState == 1) { audio_greeting_capture_abort(); s_greetCapState = 2; }
         runTool(ev);
-        break;
-      case VoiceSession::Event::RESPONSE_STARTED:
-        s_awaitingReply = false;
-        if (s_thinkToneOn) { audio_prompt_cancel(); s_thinkToneOn = false; }
-        if (s_greetCapState == 2 && !audio_greeting_ready()) audio_greeting_capture_abort();   // a 2nd reply before the 1st finished recording
         break;
       case VoiceSession::Event::RESPONSE_DONE:
         if (s_pendingDial) s_pendingDialAt = now + 1500;   // let the last audio drain, then dial
-        if (s_greetCapState == 1) {
-          s_greetCapState = 2;
-          String t = VoiceSession::greetingTranscript();
-          if (t.length()) s_greetCachedText = t;   // the audio side publishes on its own when playback ends
-        }
         break;
       default: break;
     }
@@ -478,12 +404,6 @@ void assistant_loop() {
       else if (now - s_lastSpeakingUi > 600 && now - VoiceSession::lastUserSpeechMs() > 1500) ui_face_set_expr(EX_LISTENING);
       if (now - VoiceSession::lastUserSpeechMs() < 1500) s_lastActivity = max(s_lastActivity, VoiceSession::lastUserSpeechMs());
       if (s_pendingDial && (int32_t)(now - s_pendingDialAt) >= 0 && !speaking) { doDial(); break; }
-      if (s_awaitingReply && !speaking && now - s_awaitSince > VOICE_THINK_TONE_MS) {
-        s_awaitingReply = false;
-        s_thinkToneOn = true;
-        audio_prompt(AUDIO_PROMPT_THINKING);
-      }
-      if (s_thinkToneOn && !audio_prompt_busy()) s_thinkToneOn = false;
       if (s_sleepAfterReply && !speaking && now - s_lastActivity > 500) {
         Serial.println("[ASSIST] end_conversation -> sleep");
         s_sleepAfterReply = false;
