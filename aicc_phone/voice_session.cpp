@@ -51,9 +51,15 @@ volatile bool s_playing = false;
 // The Realtime API streams 24 kHz mono 64 kbps MP3 in ~3 KB deltas (~17 frames
 // of 576 samples each). Undecoded bytes wait in s_mp3Buf until a whole frame is
 // there; the decoder state (~24 KB, bit reservoir included) lives in PSRAM.
-constexpr int MP3_BUF_CAP = 32 * 1024;
+// The server streams a reply ~10x faster than real time, so the compressed
+// bytes of a whole long answer (64 kbps: 512 KB = 64 s) are parked here and
+// decoded only as fast as the 4 s play ring drains. Decoding everything at
+// once overflowed the ring (dropped seconds of audio -> "fast and choppy")
+// and starved the mic uplink.
+constexpr int MP3_BUF_CAP = 512 * 1024;
 HMP3Decoder s_mp3 = nullptr;
-uint8_t *s_mp3Buf = nullptr; int s_mp3Len = 0;
+uint8_t *s_mp3Buf = nullptr; int s_mp3Len = 0, s_mp3Head = 0;   // valid bytes: [s_mp3Head, s_mp3Len)
+volatile bool s_mp3Flush = false;        // flushPlayback() asked the voice task to discard the parked bytes
 int16_t *s_pcmOut = nullptr;             // MAX_NCHAN * MAX_NGRAN * MAX_NSAMP shorts
 bool s_outMp3 = false;                   // false = pcm16 (configured, or after a server fallback)
 int s_prerollSamples = 0;
@@ -206,8 +212,11 @@ String sessionUpdateJson() {
 // Decode whatever complete MP3 frames sit in s_mp3Buf and push the PCM to the
 // play ring; partial frames stay for the next delta. Runs on the voice task.
 void mp3Drain() {
-  uint8_t *p = s_mp3Buf; int left = s_mp3Len;
+  if (s_mp3Flush || s_dropAudio) { s_mp3Flush = false; s_mp3Head = s_mp3Len = 0; return; }
+  uint8_t *p = s_mp3Buf + s_mp3Head; int left = s_mp3Len - s_mp3Head;
+  constexpr int FRAME_ROOM = 1152;        // worst-case PCM samples of one frame
   while (left > 4) {
+    if (s_playCap - s_playCount < FRAME_ROOM) break;                          // play ring full: decode later (pacing)
     if (left >= 10 && p[0] == 'I' && p[1] == 'D' && p[2] == '3') {            // ID3v2 tag at a stream start
       int sz = 10 + (((p[6] & 0x7f) << 21) | ((p[7] & 0x7f) << 14) | ((p[8] & 0x7f) << 7) | (p[9] & 0x7f)) + ((p[5] & 0x10) ? 10 : 0);
       if (left < sz) break;                                                   // wait for the rest of the tag
@@ -238,14 +247,21 @@ void mp3Drain() {
       p = save + 1; left = saveLeft - 1;                                       // bad frame: resync from the next byte
     }
   }
-  if (left > 0 && p != s_mp3Buf) memmove(s_mp3Buf, p, left);
-  s_mp3Len = left > 0 ? left : 0;
+  if (left <= 0) { s_mp3Head = s_mp3Len = 0; return; }
+  s_mp3Head = (int)(p - s_mp3Buf);
+  if (s_mp3Head > MP3_BUF_CAP / 2) {      // occasional compaction keeps the append region large
+    memmove(s_mp3Buf, p, left);
+    s_mp3Head = 0; s_mp3Len = left;
+  }
 }
 
 void mp3Feed(const uint8_t *data, size_t n) {
-  if (!s_mp3 || !s_mp3Buf) return;
-  if (s_mp3Len + (int)n > MP3_BUF_CAP) { s_mp3Len = 0; s_st.mp3Errors++; }   // should not happen (decoder keeps up); resync
-  if ((int)n > MP3_BUF_CAP) return;
+  if (!s_mp3 || !s_mp3Buf || (int)n > MP3_BUF_CAP) return;
+  if (s_mp3Len + (int)n > MP3_BUF_CAP && s_mp3Head > 0) {                     // make room: drop the consumed prefix
+    memmove(s_mp3Buf, s_mp3Buf + s_mp3Head, s_mp3Len - s_mp3Head);
+    s_mp3Len -= s_mp3Head; s_mp3Head = 0;
+  }
+  if (s_mp3Len + (int)n > MP3_BUF_CAP) { s_mp3Head = s_mp3Len = 0; s_st.mp3Errors++; }   // > 64 s parked: give up on the backlog
   memcpy(s_mp3Buf + s_mp3Len, data, n);
   s_mp3Len += n;
   mp3Drain();
@@ -255,7 +271,7 @@ void handleAudioDelta(const char *js) {
   // Barge-in: the cancelled response may still have frames in flight. Drop them
   // until the next response.created, otherwise 100-400 ms of stale AI speech
   // plays after the guest has interrupted.
-  if (s_dropAudio) { s_st.playDrops++; s_mp3Len = 0; return; }
+  if (s_dropAudio) { s_st.playDrops++; s_mp3Head = s_mp3Len = 0; return; }
   // locate "delta":"...." without copying through String (payload can be 10+ KB)
   const char *p = strstr(js, "\"delta\"");
   if (!p) return;
@@ -322,7 +338,7 @@ void handleMessage(const char *js, size_t len) {
     if (s_retryCreate) { s_retryCreate = false; queueSend("{\"type\":\"response.create\"}"); }
     return;
   }
-  if (type == "response.created") { s_responseActive = true; s_dropAudio = false; s_mp3Len = 0; return; }
+  if (type == "response.created") { s_responseActive = true; s_dropAudio = false; return; }
   if (type == "response.done") {
     s_responseActive = false;
     s_dropAudio = false;      // the cancelled response is over; nothing to mute for it
@@ -506,6 +522,7 @@ void voiceTask(void *) {
   for (;;) {
     if (s_stopReq) break;
     s_ws.loop();
+    if (s_outMp3 && s_mp3Len > s_mp3Head) mp3Drain();   // paced decode of parked audio
     // outgoing JSON from the app
     String *js = nullptr;
     while (s_txq && xQueueReceive(s_txq, &js, 0) == pdTRUE) {
@@ -576,7 +593,7 @@ bool VoiceSession::begin(const Config &cfg) {
     if (!s_mp3) s_mp3 = MP3InitDecoder();   // state in PSRAM (helix_malloc), kept across sessions
     if (!s_mp3Buf || !s_pcmOut || !s_mp3) { Serial.println("[VOICE] mp3 decoder alloc failed, using pcm16"); s_outMp3 = false; }
   }
-  s_mp3Len = 0;
+  s_mp3Len = 0; s_mp3Head = 0; s_mp3Flush = false;
   if (!s_mic || !s_play || !s_frag) { Serial.println("[VOICE] buffer alloc failed"); return false; }
   if (!cfg.apiKey.length()) { Serial.println("[VOICE] no API key configured"); s_state = VS_ERROR; postEvent(Event::FAILED, "no api key"); return false; }
   ringsReset();
@@ -648,6 +665,7 @@ void VoiceSession::bargeIn() {
 }
 
 void VoiceSession::flushPlayback() {
+  s_mp3Flush = true;                      // the voice task drops the parked MP3 bytes on its next drain
   if (!s_ringLock) return;
   xSemaphoreTake(s_ringLock, portMAX_DELAY);
   s_playHead = s_playCount = 0;
