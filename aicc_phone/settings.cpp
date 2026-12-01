@@ -38,6 +38,7 @@ void Settings::load() {
   aiOutRate = p.getUInt("airate", DEF_AI_OUT_RATE);
   aiIdleSec = p.getUShort("aiidle", DEF_AI_IDLE_SEC);
   aiSearch = p.getBool("aisearch", DEF_AI_SEARCH);
+  hotelId = p.getString("hotelid", ""); hotelId.trim();
   if (aiHost.length() == 0) aiHost = DEF_AI_HOST;
   if (aiModel.length() == 0) aiModel = DEF_AI_MODEL;
   if (aiOutRate < 8000 || aiOutRate > 48000) aiOutRate = DEF_AI_OUT_RATE;
@@ -97,6 +98,7 @@ void Settings::save() {
   p.putUInt("airate", aiOutRate);
   p.putUShort("aiidle", aiIdleSec);
   p.putBool("aisearch", aiSearch);
+  p.putString("hotelid", hotelId);
   p.putUChar("cfgv", AUDIO_CFG_VERSION);
   p.end();
 }

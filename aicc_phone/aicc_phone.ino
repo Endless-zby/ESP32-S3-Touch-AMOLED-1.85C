@@ -14,6 +14,7 @@
 #include "audio.h"
 #include "wake_word.h"
 #include "assistant.h"
+#include "hotel_kb.h"
 #include "face_model.h"
 #include "rtp.h"
 #include "sip.h"
@@ -222,6 +223,8 @@ static void onWifiConnected() {
   ui_show_face();
   refreshNetStatus();
   if (g_apStopAt) ui_toast(STR_SETUP_OK, 2500);
+  // 酒店知识库：有酒店 ID 就在联网后拉一次（独立 PSRAM 任务，不阻塞 UI/音频）
+  HotelKB::begin();
 }
 
 static void netLoop() {

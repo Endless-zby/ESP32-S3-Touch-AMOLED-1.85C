@@ -100,6 +100,10 @@
 #define DEF_AI_IDLE_SEC      120                             // no speech from either side -> sleep
 #define DEF_AI_EXTRA         ""                              // hotel-specific facts appended to the prompt
 #define DEF_AI_SEARCH        true                            // 联网搜索: let the model search the web when needed (session.update enable_search)
+// ---- 酒店知识库（可选，网页填写酒店 ID 后开机自动拉取）--------------------------
+#define KB_HOST              "api-jdagent.ymtcloud.com"      // GET /hotel/callback/ai/getDataset?platformId=<hotelId>
+#define KB_MAX_RAW_BYTES     (256 * 1024)                    // refuse bodies larger than this (PSRAM guard)
+#define KB_MAX_TEXT_BYTES    (64 * 1024)                     // cap on the compacted text appended to the prompt (~21k CJK chars, ~16k tokens; hotel 701 is 62 KB)
 #define VOICE_TURN_DETECTION "server_vad"       // smart_turn_v2 silently drops fragments as "turn_invalid"; server_vad answers every utterance
 #define VOICE_CONNECT_TIMEOUT_MS 15000
 #define VOICE_PREROLL_MS     240
