@@ -247,6 +247,18 @@ static void netLoop() {
     }
     web_set_status("正在连接", "", false);
   }
+  {
+    Settings pending;
+    if (web_take_settings(pending)) {
+      // The web task only parsed the form; copy + NVS write happen here (flash
+      // access is not allowed from a PSRAM-stacked task), then restart.
+      g_settings = pending;
+      g_settings.save();
+      ui_toast(STR_RESTARTING, 3000);
+      delay(800);
+      ESP.restart();
+    }
+  }
   if (web_take_restart_request()) {
     ui_toast(STR_RESTARTING, 3000);
     delay(800);
@@ -396,7 +408,6 @@ void setup() {
 
 void loop() {
   lvgl_port_loop();
-  web_loop();
   if (g_sipStarted) g_sip.loop();
   netLoop();
 

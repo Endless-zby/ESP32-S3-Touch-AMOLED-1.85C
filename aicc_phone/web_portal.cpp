@@ -5,17 +5,42 @@
 #include <WiFi.h>
 #include <WebServer.h>
 #include <DNSServer.h>
+#include <esp_heap_caps.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+#include <freertos/semphr.h>
 
+// The HTTP server and the captive DNS run in their own task ("web", PSRAM
+// stack). WebServer::handleClient() parses a request line by line with a 5 s
+// per-line timeout; a phone browser that opens a connection and dribbles the
+// request used to freeze loop() (wake word, SIP, UI) for 5-25 s. Everything
+// the page produces is handed to loop() through flags under s_lock; all
+// writes to g_settings and all flash (NVS) writes stay in loop(): a task
+// whose stack lives in PSRAM must not run while the flash cache is disabled.
 static WebServer s_server(80);
 static DNSServer s_dns;
-static bool s_apActive = false;
+static volatile bool s_apActive = false;
 static String s_apSsid;
-static bool s_serverStarted = false;
+static volatile bool s_serverStarted = false;   // s_server.begin() done (web task)
+static volatile bool s_wantServer = false;      // loop asked for the server
+static volatile bool s_wantDns = false;         // loop asked for the captive DNS
+static bool s_dnsRunning = false;               // web task only
+static TaskHandle_t s_task = nullptr;
+static SemaphoreHandle_t s_lock = nullptr;
 
+struct Lock {
+  Lock() { if (s_lock) xSemaphoreTake(s_lock, portMAX_DELAY); }
+  ~Lock() { if (s_lock) xSemaphoreGive(s_lock); }
+};
+
+// page -> loop
 static String s_reqSsid, s_reqPass;
 static bool s_haveWifiReq = false;
 static bool s_restartReq = false;
 static bool s_wifiResetReq = false;
+static Settings s_pendingSettings;              // parsed /sip form, applied + saved by loop()
+static bool s_havePendingSettings = false;
+// loop -> page
 static String s_statusText = "idle";
 static String s_statusIp;
 static bool s_connected = false;
@@ -212,16 +237,23 @@ static void handleScan() {
 
 static void handleWifi() {
   if (!s_server.hasArg("ssid")) { s_server.send(400, "text/plain", "missing ssid"); return; }
-  s_reqSsid = s_server.arg("ssid");
-  s_reqPass = s_server.arg("pass");
-  s_haveWifiReq = true;
-  s_statusText = "正在连接...";
-  s_connected = false;
+  {
+    Lock l;
+    s_reqSsid = s_server.arg("ssid");
+    s_reqPass = s_server.arg("pass");
+    s_haveWifiReq = true;
+    s_statusText = "正在连接...";
+    s_connected = false;
+  }
   s_server.send(200, "text/plain", "ok");
 }
 
 static void handleStatus() {
-  String out = "{\"state\":\"" + jsonEscape(s_statusText) + "\",\"ip\":\"" + s_statusIp + "\",\"connected\":" + (s_connected ? "true" : "false") + "}";
+  String out;
+  {
+    Lock l;
+    out = "{\"state\":\"" + jsonEscape(s_statusText) + "\",\"ip\":\"" + s_statusIp + "\",\"connected\":" + (s_connected ? "true" : "false") + "}";
+  }
   s_server.send(200, "application/json", out);
 }
 
@@ -266,7 +298,9 @@ static void handleConfig() {
 }
 
 static void handleSip() {
-  Settings &s = g_settings;
+  // Parse into a private copy (reading g_settings is fine; writing it and
+  // saving to NVS happen in loop(), see web_take_settings()).
+  Settings s = g_settings;
   if (s_server.hasArg("sserver")) s.sipServer = s_server.arg("sserver");
   if (s_server.hasArg("sport")) s.sipPort = s_server.arg("sport").toInt();
   if (s_server.hasArg("dial")) s.dialNumber = s_server.arg("dial");
@@ -297,14 +331,52 @@ static void handleSip() {
   if (s_server.hasArg("aec")) s.aecMode = constrain(s_server.arg("aec").toInt(), 0, 3);
   s.sipServer.trim(); s.dialNumber.trim(); s.sipUser.trim();
   if (s.sipPort == 0) s.sipPort = DEF_SIP_PORT;
-  s.save();
+  {
+    Lock l;
+    s_pendingSettings = s;
+    s_havePendingSettings = true;
+  }
   s_server.send(200, "text/plain; charset=utf-8", "已保存，设备正在重启。");
-  s_restartReq = true;
 }
 
 static void handleReset() {
-  s_wifiResetReq = true;
+  { Lock l; s_wifiResetReq = true; }
   s_server.send(200, "text/plain", "ok");
+}
+
+// ---------------------------------------------------------------------------
+// web task
+// ---------------------------------------------------------------------------
+static void webTask(void *) {
+  for (;;) {
+    if (s_wantServer && !s_serverStarted) {
+      s_server.begin();
+      s_serverStarted = true;
+      Serial.println("[WEB] http server started");
+    }
+    if (s_wantDns && !s_dnsRunning) {
+      s_dns.setErrorReplyCode(DNSReplyCode::NoError);
+      s_dns.start(53, "*", IPAddress(192, 168, 4, 1));
+      s_dnsRunning = true;
+    } else if (!s_wantDns && s_dnsRunning) {
+      s_dns.stop();
+      s_dnsRunning = false;
+    }
+    if (s_dnsRunning) s_dns.processNextRequest();
+    if (s_serverStarted) s_server.handleClient();   // may block up to 5 s on a slow client: that is now this task's problem only
+    vTaskDelay(pdMS_TO_TICKS(s_serverStarted ? 2 : 50));
+  }
+}
+
+static void ensureTask() {
+  if (!s_lock) s_lock = xSemaphoreCreateMutex();
+  if (s_task) return;
+  // 12 KB in PSRAM: the handlers build a few KB of JSON/HTML Strings; nothing
+  // in this task touches flash (no NVS writes, no OTA).
+  if (xTaskCreatePinnedToCoreWithCaps(webTask, "web", 12288, nullptr, 2, &s_task, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+    s_task = nullptr;
+    Serial.println("[WEB] task create failed");
+  }
 }
 
 static void handleNotFound() {
@@ -313,7 +385,7 @@ static void handleNotFound() {
 }
 
 void web_begin() {
-  if (s_serverStarted) return;
+  if (s_wantServer) return;
   s_server.on("/", handleRoot);
   s_server.on("/scan", handleScan);
   s_server.on("/wifi", HTTP_POST, handleWifi);
@@ -331,8 +403,8 @@ void web_begin() {
   s_server.on("/fwlink", redirectToRoot);
   s_server.on("/redirect", redirectToRoot);
   s_server.onNotFound(handleNotFound);
-  s_server.begin();
-  s_serverStarted = true;
+  s_wantServer = true;
+  ensureTask();
 }
 
 void web_start_ap() {
@@ -341,17 +413,16 @@ void web_start_ap() {
   WiFi.mode(WIFI_AP_STA);
   WiFi.softAPConfig(IPAddress(192, 168, 4, 1), IPAddress(192, 168, 4, 1), IPAddress(255, 255, 255, 0));
   WiFi.softAP(s_apSsid.c_str(), AP_PASSWORD);
-  s_dns.setErrorReplyCode(DNSReplyCode::NoError);
-  s_dns.start(53, "*", WiFi.softAPIP());
   s_apActive = true;
   web_begin();
+  s_wantDns = true;
   WiFi.scanNetworks(true, false, false, 300);
   Serial.printf("[WEB] AP %s started, http://%s/\n", s_apSsid.c_str(), WiFi.softAPIP().toString().c_str());
 }
 
 void web_stop_ap() {
   if (!s_apActive) return;
-  s_dns.stop();
+  s_wantDns = false;                 // the web task stops the DNS responder
   WiFi.softAPdisconnect(true);
   WiFi.mode(WIFI_STA);
   s_apActive = false;
@@ -369,12 +440,10 @@ String web_ap_ssid() {
   return s_apSsid;
 }
 
-void web_loop() {
-  if (s_apActive) s_dns.processNextRequest();
-  if (s_serverStarted) s_server.handleClient();
-}
+void web_loop() {}   // the server runs in its own task now; nothing to do in loop()
 
 bool web_take_wifi_request(String &ssid, String &pass) {
+  Lock l;
   if (!s_haveWifiReq) return false;
   s_haveWifiReq = false;
   ssid = s_reqSsid;
@@ -382,19 +451,30 @@ bool web_take_wifi_request(String &ssid, String &pass) {
   return true;
 }
 
+bool web_take_settings(Settings &out) {
+  Lock l;
+  if (!s_havePendingSettings) return false;
+  s_havePendingSettings = false;
+  out = s_pendingSettings;
+  return true;
+}
+
 bool web_take_restart_request() {
+  Lock l;
   if (!s_restartReq) return false;
   s_restartReq = false;
   return true;
 }
 
 bool web_take_wifi_reset_request() {
+  Lock l;
   if (!s_wifiResetReq) return false;
   s_wifiResetReq = false;
   return true;
 }
 
 void web_set_status(const char *stateText, const String &ip, bool connected) {
+  Lock l;
   s_statusText = stateText;
   s_statusIp = ip;
   s_connected = connected;

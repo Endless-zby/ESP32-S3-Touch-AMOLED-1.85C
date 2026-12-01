@@ -11,6 +11,8 @@ void web_loop();
 
 // Results produced by the page, consumed by the application loop
 bool web_take_wifi_request(String &ssid, String &pass);   // user submitted new WiFi creds
+struct Settings;
+bool web_take_settings(Settings &out);                    // settings form submitted: apply to g_settings, save, restart (loop does it)
 bool web_take_restart_request();                          // settings saved -> restart
 bool web_take_wifi_reset_request();
 // Application reports connection status back for the page to show
