@@ -508,12 +508,13 @@ void WebSockets::handleWebsocketPayloadCb(WSclient_t * client, bool ok, uint8_t 
                 messageReceived(client, header->opCode, payload, header->payloadLen, header->fin);
                 break;
             case WSop_close: {
-#ifndef NODEBUG_WEBSOCKETS
                 uint16_t reasonCode = 1000;
                 if(header->payloadLen >= 2) {
                     reasonCode = payload[0] << 8 | payload[1];
                 }
-#endif
+                // always visible: the server's close code/reason is the only hint when a session dies early
+                Serial.printf("[WS] close from peer code=%u%s%.*s\n", (unsigned)reasonCode, header->payloadLen > 2 ? " reason=" : "",
+                              header->payloadLen > 2 ? (int)(header->payloadLen - 2) : 0, header->payloadLen > 2 ? (const char *)(payload + 2) : "");
                 DEBUG_WEBSOCKETS("[WS][%d][handleWebsocket] get ask for close. Code: %d\n", client->num, reasonCode);
                 if(header->payloadLen > 2) {
                     DEBUG_WEBSOCKETS(" (%s)\n", (payload + 2));

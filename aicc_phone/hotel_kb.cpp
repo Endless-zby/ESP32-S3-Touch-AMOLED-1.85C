@@ -420,7 +420,7 @@ void buildOverview() {
     }
     s = *e ? e + 1 : e;
   }
-  if (sections.endsWith("、")) sections.remove(sections.length() - 1);
+  if (sections.endsWith("、")) sections.remove(sections.length() - 3);   // "、" is 3 UTF-8 bytes (a 1-byte cut left invalid UTF-8 -> server InternalError)
   s_overview += "可查询的资料章节：" + sections;
 }
 }  // namespace

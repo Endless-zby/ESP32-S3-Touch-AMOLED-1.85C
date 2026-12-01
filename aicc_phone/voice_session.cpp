@@ -296,7 +296,7 @@ void handleAudioDelta(const char *js) {
 void handleMessage(const char *js, size_t len) {
   s_st.events++;
   String type;
-  if (!jsonString(js, "type", type, 64)) return;
+  if (!jsonString(js, "type", type, 64)) { Serial.printf("[VOICE] << untyped frame (%u B): %.300s\n", (unsigned)len, js); return; }
 
   if (type == "response.audio.delta") { handleAudioDelta(js); return; }
   if (type != "response.audio_transcript.delta")
@@ -317,7 +317,9 @@ void handleMessage(const char *js, size_t len) {
   }
   if (type == "response.audio_transcript.delta") return;
   if (type == "session.created") {
-    queueSend(sessionUpdateJson());
+    String upd = sessionUpdateJson();
+    Serial.printf("[VOICE] >> session.update %u B\n", (unsigned)upd.length());
+    queueSend(upd);
     return;
   }
   if (type == "session.updated") {
@@ -561,8 +563,11 @@ void voiceTask(void *) {
     // outgoing JSON from the app
     String *js = nullptr;
     while (s_txq && xQueueReceive(s_txq, &js, 0) == pdTRUE) {
-      if (s_ws.isConnected()) s_ws.sendTXT(js->c_str(), js->length());
+      bool ok = true;
+      if (s_ws.isConnected()) ok = s_ws.sendTXT(js->c_str(), js->length());
       if (js->length() < 80) Serial.printf("[VOICE] >> %s\n", js->c_str());
+      else if (!ok) Serial.printf("[VOICE] >> send FAILED (%u B) int=%u largest=%u: %.80s\n", (unsigned)js->length(),
+                                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL), (unsigned)heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL), js->c_str());
       delete js;
     }
     if (s_sessionReady && s_ws.isConnected()) {
