@@ -126,11 +126,22 @@ function resetWifi(){if(confirm('确定清除 Wi-Fi 配置并重启？'))fetch('
 load();scan(true);
 </script></body></html>)HTML";
 
+// A request is a captive-portal probe only when it is not addressed to one of
+// our own IPs. While the AP is still up after provisioning (AP+STA for 45 s),
+// a LAN browser asking for the STA address must NOT be bounced to 192.168.4.1.
+static bool isOwnHost(const String &host) {
+  String h = host;
+  int colon = h.indexOf(':');
+  if (colon >= 0) h = h.substring(0, colon);   // strip ":port"
+  if (s_apActive && h == WiFi.softAPIP().toString()) return true;
+  if (WiFi.status() == WL_CONNECTED && h == WiFi.localIP().toString()) return true;
+  if (h == "aicc-phone" || h == "aicc-phone.local" || h == "aicc-phone.lan") return true;
+  return false;
+}
+
 static bool isCaptiveProbe() {
-  String host = s_server.hostHeader();
   if (!s_apActive) return false;
-  IPAddress apIp = WiFi.softAPIP();
-  return host != apIp.toString();
+  return !isOwnHost(s_server.hostHeader());
 }
 
 static void redirectToRoot() {
@@ -297,7 +308,7 @@ static void handleReset() {
 }
 
 static void handleNotFound() {
-  if (s_apActive) { redirectToRoot(); return; }
+  if (isCaptiveProbe()) { redirectToRoot(); return; }
   s_server.send(404, "text/plain", "not found");
 }
 
