@@ -211,7 +211,7 @@ static void onWifiConnected() {
   if (WiFi.SSID() == g_settings.wifiSsid || g_settings.wifiSsid.length()) g_settings.save();
   if (g_portalWifiAttempt || web_ap_active()) {
     g_portalWifiAttempt = false;
-    g_apStopAt = millis() + 45000;   // keep the AP a little longer so the phone sees the result
+    g_apStopAt = millis() + 15000;   // keep the AP 15 s so the phone sees the result
   }
   startSip();
   ui_set_default_number(g_settings.dialNumber.c_str());

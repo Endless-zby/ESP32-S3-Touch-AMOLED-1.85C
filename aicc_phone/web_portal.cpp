@@ -127,7 +127,7 @@ load();scan(true);
 </script></body></html>)HTML";
 
 // A request is a captive-portal probe only when it is not addressed to one of
-// our own IPs. While the AP is still up after provisioning (AP+STA for 45 s),
+// our own IPs. While the AP is still up after provisioning (AP+STA for 15 s),
 // a LAN browser asking for the STA address must NOT be bounced to 192.168.4.1.
 static bool isOwnHost(const String &host) {
   String h = host;
