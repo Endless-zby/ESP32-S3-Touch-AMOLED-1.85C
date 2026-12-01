@@ -31,6 +31,10 @@ enum NetState { NET_IDLE, NET_CONNECTING, NET_CONNECTED, NET_SETUP };
 static NetState g_net = NET_IDLE;
 static uint32_t g_netSince = 0;
 static uint32_t g_apStopAt = 0;
+// loop() hosts LVGL, the web server, the SIP stack and the assistant state
+// machine. The Arduino default (8 KB) overflowed once when a call ended inside
+// the SIP callback and the assistant restarted the cloud session from there.
+SET_LOOP_TASK_STACK_SIZE(16 * 1024);
 static bool g_portalWifiAttempt = false;   // connection attempt triggered from the web page
 static bool g_sipStarted = false;
 static bool g_audioOk = false;
@@ -480,9 +484,10 @@ void loop() {
   static uint32_t lastHeapLog = 0;
   if (now - lastHeapLog > 30000) {
     lastHeapLog = now;
-    Serial.printf("[APP] heap free=%u min=%u psram=%u rssi=%d\n", (unsigned)ESP.getFreeHeap(),
+    Serial.printf("[APP] heap free=%u min=%u psram=%u rssi=%d loopstack=%u\n", (unsigned)ESP.getFreeHeap(),
                 (unsigned)ESP.getMinFreeHeap(), (unsigned)ESP.getFreePsram(),
-                WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0);
+                WiFi.status() == WL_CONNECTED ? WiFi.RSSI() : 0,
+                (unsigned)uxTaskGetStackHighWaterMark(NULL));   // bytes of loop() stack never used
   }
 
   // media watchdog: no RTP for 15 s during a connected call -> hang up

@@ -536,6 +536,7 @@ static void audio_task(void *) {
   // 2 s window statistics (peak of per-frame peaks)
   uint8_t wSlot[4] = {0, 0, 0, 0}, wMic = 0, wOut = 0, wRef = 0, wSpk = 0;
   uint16_t wFrames = 0, wFarActive = 0, wNearOut = 0;   // frames with speaker active / with AEC output > 5%
+  uint8_t wMicNear = 0, wOutNear = 0;   // raw mic / uplink peaks in frames where the far end has been silent >= 300 ms (single-talk)
   uint16_t wVadFrames = 0;   // 20 ms frames the local VAD called speech (diagnostic only)
   uint32_t farHold = 0;      // ms since the far end was last active (counts down)
   uint32_t wMaxUs = 0;       // longest frame processing time in the window
@@ -770,6 +771,10 @@ static void audio_task(void *) {
 #if BOARD_V2
       if (s_micLevel > wOut) wOut = s_micLevel;
       if (s_micLevel > 5) wNearOut++;
+      if (farHold == 0 && echoHold == 0) {
+        if (rawMicLevel > wMicNear) wMicNear = rawMicLevel;
+        if (s_micLevel > wOutNear) wOutNear = s_micLevel;
+      }
 #endif
       if (gotFar) {
 #if BOARD_V2
@@ -816,9 +821,9 @@ static void audio_task(void *) {
                         (unsigned long)vs.playDrops, (unsigned long)vs.micDrops, (unsigned)ESP.getFreeHeap());
           s_aec.procUs = 0; s_aec.procCount = 0; s_aec.procMaxUs = 0;
         } else if (s_aec.active() && s_aec.procCount) {
-          Serial.printf("[AEC] %lu/%lu us frame max %lu us late=%u | mic=%u out=%u ref=%u spk=%u far=%u%% out>5=%u%% res=%u%% micfail=%u wrfail=%u | rtp rx=%lu tx=%lu txfail=%lu gaps=%lu under=%lu drop=%lu depth=%d\n",
+          Serial.printf("[AEC] %lu/%lu us frame max %lu us late=%u | mic=%u out=%u near=%u/%u ref=%u spk=%u far=%u%% out>5=%u%% res=%u%% micfail=%u wrfail=%u | rtp rx=%lu tx=%lu txfail=%lu gaps=%lu under=%lu drop=%lu depth=%d\n",
                         (unsigned long)(s_aec.procUs / s_aec.procCount), (unsigned long)s_aec.procMaxUs,
-                        (unsigned long)wMaxUs, wLate, wMic, wOut, wRef, wSpk,
+                        (unsigned long)wMaxUs, wLate, wMic, wOut, wMicNear, wOutNear, wRef, wSpk,
                         wFrames ? wFarActive * 100 / wFrames : 0, wFrames ? wNearOut * 100 / wFrames : 0,
                         wFrames ? resFrames * 100 / wFrames : 0, (unsigned)micFails, (unsigned)wrFails,
                         (unsigned long)s_rtp->statRx(), (unsigned long)s_rtp->statTx(), (unsigned long)s_rtp->statTxFail(),
@@ -834,7 +839,7 @@ static void audio_task(void *) {
                         (unsigned)micFails, (unsigned long)s_rtp->statTx(), (unsigned long)s_rtp->statTxFail());
           s_rtp->statsReset();
         }
-        memset(wSlot, 0, sizeof(wSlot)); wMic = wOut = wRef = wSpk = 0; wFrames = wFarActive = wNearOut = 0; resFrames = 0; wMaxUs = 0; wLate = 0;
+        memset(wSlot, 0, sizeof(wSlot)); wMic = wOut = wRef = wSpk = 0; wMicNear = wOutNear = 0; wFrames = wFarActive = wNearOut = 0; resFrames = 0; wMaxUs = 0; wLate = 0;
         micFails = 0; wrFails = 0; refClip = 0; s_nearMaxRatio = 0; wVadFrames = 0;
       }
 #endif

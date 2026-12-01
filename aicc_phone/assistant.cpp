@@ -20,6 +20,7 @@ uint32_t s_lastActivity = 0;       // last speech by either side
 bool s_sleepAfterReply = false;                     // end_conversation: sleep once the goodbye has played
 uint32_t s_failedAt = 0;
 bool s_resumeAfterCall = false;    // a session was running when the call started
+bool s_resumePending = false;      // call ended: start the session on the next assistant_loop() (shallow stack)
 bool s_pendingDial = false;        // call_front_desk accepted: dial after the model finishes its sentence
 uint32_t s_pendingDialAt = 0;
 bool s_greetAfterCall = false;
@@ -283,7 +284,10 @@ void assistant_on_call_ended() {
   if (s_state != AS_CALL) return;
   if (s_resumeAfterCall) {
     s_resumeAfterCall = false;
-    wakeUp(false, "电话已经结束。请用一句话问客人还有没有其他需要帮助的，不超过15个字。");
+    // We are inside the SIP stack's state callback (deep in loop()'s stack).
+    // Building the prompt and starting the session here overflowed the loop
+    // task once; do it from assistant_loop() instead.
+    s_resumePending = true;
   } else {
     // the phone woke a sleeping device (incoming call): stay awake briefly, then sleep
     WakeWord::setListening(true);
@@ -297,6 +301,10 @@ void assistant_touch_activity() { if (s_state == AS_SLEEP) s_stateSince = millis
 
 void assistant_loop() {
   const uint32_t now = millis();
+  if (s_resumePending) {
+    s_resumePending = false;
+    if (s_state == AS_CALL) wakeUp(false, "电话已经结束。请用一句话问客人还有没有其他需要帮助的，不超过15个字。");
+  }
 
   // session events
   VoiceSession::Event ev;
