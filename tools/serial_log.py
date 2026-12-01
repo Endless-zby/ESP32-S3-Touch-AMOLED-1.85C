@@ -21,7 +21,16 @@ while time.time() < end:
         r, _, _ = select.select([fd], [], [], 0.2)
         if r:
             d = os.read(fd, 4096)
-            if d: out.write(d)
+            if d:
+                # prefix every new line with a host timestamp (HH:MM:SS.mmm)
+                for part in d.split(b'\n')[:-1] if d.endswith(b'\n') else d.split(b'\n'):
+                    pass
+                t = time.time()
+                stamp = (time.strftime('%H:%M:%S', time.localtime(t)) + '.%03d ' % int((t % 1) * 1000)).encode()
+                chunks = d.split(b'\n')
+                for i, c in enumerate(chunks):
+                    if i > 0: out.write(b'\n' + stamp)
+                    out.write(c)
     except OSError as e:
         out.write(('\n--- port error: %s ---\n' % e).encode())
         try: os.close(fd)

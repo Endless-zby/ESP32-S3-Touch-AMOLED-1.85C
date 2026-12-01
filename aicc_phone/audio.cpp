@@ -807,12 +807,12 @@ static void audio_task(void *) {
           // MIC4. slot[micSlot] is the physical voice mic; if it stays near 0
           // while you talk during playback, the problem is capture/wiring, not
           // echo suppression. mic= is the post-gain uplink level.
-          Serial.printf("[VOICE] aec %lu us frame max %lu us late=%u | slots=[%u %u %u %u] micSlot=%u | mic=%u out=%u ref=%u spk=%u far=%u%% res=%u%% refclip=%u%% g=%u r=%u vad=%u | tx=%lu rxAudio=%lu depth=%dms under=%lu drop=%lu micdrop=%lu heap=%u\n",
+          Serial.printf("[VOICE] aec %lu us frame max %lu us late=%u | slots=[%u %u %u %u] micSlot=%u | mic=%u out=%u ref=%u spk=%u far=%u%% res=%u%% refclip=%u%% g=%u r=%u vad=%u | tx=%lu rxAudio=%lu wire=%lu mp3err=%lu depth=%dms under=%lu drop=%lu micdrop=%lu heap=%u\n",
                         (unsigned long)(s_aec.procCount ? s_aec.procUs / s_aec.procCount : 0), (unsigned long)wMaxUs, wLate,
                         wSlot[0], wSlot[1], wSlot[2], wSlot[3], s_micSlot,
                         wMic, wOut, wRef, wSpk, wFrames ? wFarActive * 100 / wFrames : 0, wFrames ? resFrames * 100 / wFrames : 0,
                         wFrames ? refClip * 100 / wFrames : 0, (unsigned)s_echoGain, (unsigned)s_nearMaxRatio, (unsigned)wVadFrames,
-                        (unsigned long)vs.txChunks, (unsigned long)vs.rxAudioBytes, vs.playDepthMs, (unsigned long)vs.playUnderruns,
+                        (unsigned long)vs.txChunks, (unsigned long)vs.rxAudioBytes, (unsigned long)vs.rxWireBytes, (unsigned long)vs.mp3Errors, vs.playDepthMs, (unsigned long)vs.playUnderruns,
                         (unsigned long)vs.playDrops, (unsigned long)vs.micDrops, (unsigned)ESP.getFreeHeap());
           s_aec.procUs = 0; s_aec.procCount = 0; s_aec.procMaxUs = 0;
         } else if (s_aec.active() && s_aec.procCount) {

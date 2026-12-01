@@ -66,7 +66,7 @@ uint32_t lastUserSpeechMs();
 uint32_t uplinkStallMs();
 
 // diagnostics
-struct Stats { uint32_t txChunks, rxAudioBytes, events, playUnderruns, playDrops, bytesIn, micDrops; int playDepthMs; };
+struct Stats { uint32_t txChunks, rxAudioBytes, events, playUnderruns, playDrops, bytesIn, micDrops, rxWireBytes, mp3Errors; int playDepthMs; };
 Stats stats();
 
 }  // namespace VoiceSession

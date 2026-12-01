@@ -104,6 +104,9 @@
 #define KB_HOST              "api-jdagent.ymtcloud.com"      // GET /hotel/callback/ai/getDataset?platformId=<hotelId>
 #define KB_MAX_RAW_BYTES     (256 * 1024)                    // refuse bodies larger than this (PSRAM guard)
 #define KB_MAX_TEXT_BYTES    (64 * 1024)                     // cap on the compacted text appended to the prompt (~21k CJK chars, ~16k tokens; hotel 701 is 62 KB)
+// 下行语音编码: "mp3" = 24 kHz 单声道 64 kbps，设备用 libs/helix-mp3 解码（约 11 KB/s）；
+// "pcm16" = 24 kHz 原始 PCM（约 64 KB/s，ESP32 的 TCP 接收窗口只能拉到 1 倍速左右，网络稍差就卡顿）
+#define VOICE_OUTPUT_FORMAT  "mp3"
 #define VOICE_TURN_DETECTION "server_vad"       // smart_turn_v2 silently drops fragments as "turn_invalid"; server_vad answers every utterance
 #define VOICE_CONNECT_TIMEOUT_MS 15000
 #define VOICE_PREROLL_MS     240

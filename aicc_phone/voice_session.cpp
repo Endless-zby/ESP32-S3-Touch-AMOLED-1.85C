@@ -3,6 +3,7 @@
 #include <WiFi.h>
 #include <WebSocketsClient.h>
 #include <mbedtls/base64.h>
+#include <mp3dec.h>            // libs/helix-mp3 (fixed-point Helix MP3 decoder)
 #include <esp_heap_caps.h>
 #include <sdkconfig.h>
 #include <freertos/FreeRTOS.h>
@@ -45,6 +46,16 @@ int16_t *s_mic = nullptr; int s_micHead = 0, s_micCount = 0;
 int s_playCap = 0;
 int16_t *s_play = nullptr; int s_playHead = 0, s_playCount = 0;
 volatile bool s_playing = false;
+
+// ---- MP3 downlink (VOICE_OUTPUT_FORMAT "mp3") ----
+// The Realtime API streams 24 kHz mono 64 kbps MP3 in ~3 KB deltas (~17 frames
+// of 576 samples each). Undecoded bytes wait in s_mp3Buf until a whole frame is
+// there; the decoder state (~24 KB, bit reservoir included) lives in PSRAM.
+constexpr int MP3_BUF_CAP = 32 * 1024;
+HMP3Decoder s_mp3 = nullptr;
+uint8_t *s_mp3Buf = nullptr; int s_mp3Len = 0;
+int16_t *s_pcmOut = nullptr;             // MAX_NCHAN * MAX_NGRAN * MAX_NSAMP shorts
+bool s_outMp3 = false;                   // false = pcm16 (configured, or after a server fallback)
 int s_prerollSamples = 0;
 
 // barge-in: after the server reports user speech, audio still in flight for the
@@ -180,7 +191,7 @@ String sessionUpdateJson() {
   j += "\"modalities\":[\"text\",\"audio\"],";
   if (s_cfg.voice.length()) j += "\"voice\":\"" + jsonEscape(s_cfg.voice) + "\",";
   j += "\"instructions\":\"" + jsonEscape(s_cfg.instructions) + "\",";
-  j += "\"input_audio_format\":\"pcm16\",\"output_audio_format\":\"pcm16\",";
+  j += "\"input_audio_format\":\"pcm16\",\"output_audio_format\":\"" + String(s_outMp3 ? "mp3" : "pcm16") + "\",";
   j += "\"turn_detection\":{\"type\":\"" VOICE_TURN_DETECTION "\"},";
   if (s_cfg.toolsJson.length()) j += "\"tools\":" + s_cfg.toolsJson + ",\"tool_choice\":\"auto\",";
   // 联网搜索: the model decides per turn whether to search; enable_source adds
@@ -192,11 +203,59 @@ String sessionUpdateJson() {
   return j;
 }
 
+// Decode whatever complete MP3 frames sit in s_mp3Buf and push the PCM to the
+// play ring; partial frames stay for the next delta. Runs on the voice task.
+void mp3Drain() {
+  uint8_t *p = s_mp3Buf; int left = s_mp3Len;
+  while (left > 4) {
+    if (left >= 10 && p[0] == 'I' && p[1] == 'D' && p[2] == '3') {            // ID3v2 tag at a stream start
+      int sz = 10 + (((p[6] & 0x7f) << 21) | ((p[7] & 0x7f) << 14) | ((p[8] & 0x7f) << 7) | (p[9] & 0x7f)) + ((p[5] & 0x10) ? 10 : 0);
+      if (left < sz) break;                                                   // wait for the rest of the tag
+      p += sz; left -= sz; continue;
+    }
+    int off = MP3FindSyncWord(p, left);
+    if (off < 0) { p += left - 3; left = 3; break; }                          // keep 3 bytes: a sync word may straddle deltas
+    if (off > 0) { p += off; left -= off; }
+    uint8_t *save = p; int saveLeft = left;
+    int err = MP3Decode(s_mp3, &p, &left, s_pcmOut, 0);
+    if (err == ERR_MP3_NONE) {
+      MP3FrameInfo fi; MP3GetLastFrameInfo(s_mp3, &fi);
+      int n = fi.outputSamps;
+      if (fi.nChans == 2) { for (int i = 0; i < n / 2; i++) s_pcmOut[i] = (int16_t)(((int)s_pcmOut[2 * i] + s_pcmOut[2 * i + 1]) / 2); n /= 2; }
+      if (fi.samprate > 0 && (uint32_t)fi.samprate != s_cfg.outRate && fi.samprate >= 8000 && fi.samprate <= 48000) {
+        Serial.printf("[VOICE] mp3 stream is %d Hz (configured %u): following the stream\n", fi.samprate, (unsigned)s_cfg.outRate);
+        s_cfg.outRate = fi.samprate;
+        s_prerollSamples = (int)s_cfg.outRate * VOICE_PREROLL_MS / 1000;
+      }
+      playPush(s_pcmOut, n);
+      s_st.rxAudioBytes += n * 2;
+    } else if (err == ERR_MP3_INDATA_UNDERFLOW) {
+      p = save; left = saveLeft; break;                                        // whole frame not here yet (header already consumed: rewind)
+    } else if (err == ERR_MP3_MAINDATA_UNDERFLOW) {
+      continue;                                                               // frame consumed; bit reservoir not primed yet (stream start)
+    } else {
+      s_st.mp3Errors++;
+      p = save + 1; left = saveLeft - 1;                                       // bad frame: resync from the next byte
+    }
+  }
+  if (left > 0 && p != s_mp3Buf) memmove(s_mp3Buf, p, left);
+  s_mp3Len = left > 0 ? left : 0;
+}
+
+void mp3Feed(const uint8_t *data, size_t n) {
+  if (!s_mp3 || !s_mp3Buf) return;
+  if (s_mp3Len + (int)n > MP3_BUF_CAP) { s_mp3Len = 0; s_st.mp3Errors++; }   // should not happen (decoder keeps up); resync
+  if ((int)n > MP3_BUF_CAP) return;
+  memcpy(s_mp3Buf + s_mp3Len, data, n);
+  s_mp3Len += n;
+  mp3Drain();
+}
+
 void handleAudioDelta(const char *js) {
   // Barge-in: the cancelled response may still have frames in flight. Drop them
   // until the next response.created, otherwise 100-400 ms of stale AI speech
   // plays after the guest has interrupted.
-  if (s_dropAudio) { s_st.playDrops++; return; }
+  if (s_dropAudio) { s_st.playDrops++; s_mp3Len = 0; return; }
   // locate "delta":"...." without copying through String (payload can be 10+ KB)
   const char *p = strstr(js, "\"delta\"");
   if (!p) return;
@@ -210,6 +269,8 @@ void handleAudioDelta(const char *js) {
   if (!buf) return;
   size_t olen = 0;
   if (mbedtls_base64_decode(buf, bufCap, &olen, (const uint8_t *)p, b64len) != 0) return;
+  s_st.rxWireBytes += olen;
+  if (s_outMp3) { mp3Feed(buf, olen); return; }
   playPush((const int16_t *)buf, olen / 2);
   s_st.rxAudioBytes += olen;
 }
@@ -261,7 +322,7 @@ void handleMessage(const char *js, size_t len) {
     if (s_retryCreate) { s_retryCreate = false; queueSend("{\"type\":\"response.create\"}"); }
     return;
   }
-  if (type == "response.created") { s_responseActive = true; s_dropAudio = false; return; }
+  if (type == "response.created") { s_responseActive = true; s_dropAudio = false; s_mp3Len = 0; return; }
   if (type == "response.done") {
     s_responseActive = false;
     s_dropAudio = false;      // the cancelled response is over; nothing to mute for it
@@ -289,6 +350,13 @@ void handleMessage(const char *js, size_t len) {
     }
     Serial.printf("[VOICE] server error: %.400s\n", js);
     if (msg.indexOf("while user is speaking") >= 0) { s_retryCreate = true; return; }
+    if (s_outMp3 && !s_sessionReady && msg.indexOf("output_audio_format") >= 0) {
+      // This endpoint/model has no mp3 output: redo session.update with pcm16.
+      Serial.println("[VOICE] mp3 output rejected, falling back to pcm16");
+      s_outMp3 = false;
+      queueSend(sessionUpdateJson());
+      return;
+    }
     if (!s_sessionReady) { s_state = VS_ERROR; postEvent(Event::FAILED, msg.length() ? msg : String("server error")); }
     return;
   }
@@ -501,6 +569,14 @@ bool VoiceSession::begin(const Config &cfg) {
   int cap = (int)s_cfg.outRate * 4;      // 4 s of playback buffer is plenty
   if (cap != s_playCap) { free(s_play); s_play = (int16_t *)heap_caps_malloc(cap * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT); s_playCap = s_play ? cap : 0; }
   s_prerollSamples = (int)s_cfg.outRate * VOICE_PREROLL_MS / 1000;
+  s_outMp3 = strcmp(VOICE_OUTPUT_FORMAT, "mp3") == 0;
+  if (s_outMp3) {
+    if (!s_mp3Buf) s_mp3Buf = (uint8_t *)heap_caps_malloc(MP3_BUF_CAP, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_pcmOut) s_pcmOut = (int16_t *)heap_caps_malloc(MAX_NCHAN * MAX_NGRAN * MAX_NSAMP * sizeof(int16_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_mp3) s_mp3 = MP3InitDecoder();   // state in PSRAM (helix_malloc), kept across sessions
+    if (!s_mp3Buf || !s_pcmOut || !s_mp3) { Serial.println("[VOICE] mp3 decoder alloc failed, using pcm16"); s_outMp3 = false; }
+  }
+  s_mp3Len = 0;
   if (!s_mic || !s_play || !s_frag) { Serial.println("[VOICE] buffer alloc failed"); return false; }
   if (!cfg.apiKey.length()) { Serial.println("[VOICE] no API key configured"); s_state = VS_ERROR; postEvent(Event::FAILED, "no api key"); return false; }
   ringsReset();
@@ -517,7 +593,7 @@ bool VoiceSession::begin(const Config &cfg) {
   s_beginMs = millis();
   s_state = VS_CONNECTING;
   // Core 0 next to WiFi; priority between the audio task (12) and loop().
-  if (xTaskCreatePinnedToCoreWithCaps(voiceTask, "voice", 16384, nullptr, 6, &s_task, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+  if (xTaskCreatePinnedToCoreWithCaps(voiceTask, "voice", 24576, nullptr, 6, &s_task, 0, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
     s_state = VS_ERROR; s_task = nullptr; return false;
   }
   return true;
