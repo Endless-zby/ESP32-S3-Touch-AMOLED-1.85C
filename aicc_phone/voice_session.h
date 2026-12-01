@@ -40,8 +40,9 @@ void end();                      // close the socket, drop audio
 // Called from the Arduino loop: next pending event (false = none).
 bool poll(Event &ev);
 
-// Tool result back to the model, followed by response.create.
-void sendToolResult(const String &callId, const String &outputJson);
+// Tool result back to the model, followed by response.create unless
+// requestReply is false (the model already said its piece and must stay quiet).
+void sendToolResult(const String &callId, const String &outputJson, bool requestReply = true);
 // Ask the model to speak a given instruction (e.g. the greeting).
 void requestResponse(const String &instructions);
 // Drop everything buffered for playback (barge-in).

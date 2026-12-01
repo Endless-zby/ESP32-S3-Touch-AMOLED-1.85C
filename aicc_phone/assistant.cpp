@@ -196,7 +196,12 @@ void runTool(const VoiceSession::Event &ev) {
     s_pendingDial = true;
     s_pendingDialAt = millis() + 6000;   // dial after the model's closing sentence, or at the latest in 6 s
     ui_face_caption(STR_AI_CALLING);
-    out = "{\"ok\":true,\"status\":\"dialing\"}";
+    // The model announces "马上为您接通前台" in the same response as the tool
+    // call (see the tool description). Return the result without asking for
+    // another response: a response.create here made it repeat the sentence a
+    // second time before the SIP call went out.
+    VoiceSession::sendToolResult(ev.callId, "{\"ok\":true,\"status\":\"dialing\"}", false);
+    return;
   } else if (ev.toolName == "get_time") {
     time_t now = time(nullptr);
     struct tm ti;

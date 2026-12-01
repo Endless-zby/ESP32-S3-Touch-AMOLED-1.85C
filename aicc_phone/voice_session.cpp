@@ -549,11 +549,11 @@ bool VoiceSession::poll(Event &ev) {
   return true;
 }
 
-void VoiceSession::sendToolResult(const String &callId, const String &outputJson) {
+void VoiceSession::sendToolResult(const String &callId, const String &outputJson, bool requestReply) {
   String j = "{\"type\":\"conversation.item.create\",\"item\":{\"type\":\"function_call_output\",\"call_id\":\"" +
              jsonEscape(callId) + "\",\"output\":\"" + jsonEscape(outputJson) + "\"}}";
   queueSend(j);
-  queueSend("{\"type\":\"response.create\"}");
+  if (requestReply) queueSend("{\"type\":\"response.create\"}");
 }
 
 void VoiceSession::requestResponse(const String &instructions) {
