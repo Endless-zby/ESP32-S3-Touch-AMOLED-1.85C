@@ -95,7 +95,7 @@ button.sec{background:#3a4152}button.warn{background:#b23b3b}
 <div class="row"><div><label>模型</label><input id="aimodel"></div><div><label>音色（留空=默认）</label><input id="aivoice" placeholder="longanqian_v3.1"></div></div>
 <label>接入地址（主机名）</label><input id="aihost" placeholder="dashscope.aliyuncs.com 或 <WorkspaceId>.cn-beijing.maas.aliyuncs.com">
 <div class="row"><div><label>回复音频采样率</label><select id="airate"><option value="24000">24000</option><option value="16000">16000</option><option value="48000">48000</option><option value="8000">8000</option></select></div><div><label>无人说话多久休眠 (秒)</label><input id="aiidle" type="number" min="20" max="3600"></div></div>
-<label>语音检测模式（server_vad：检测到说话就回答；smart_turn_v2：会过滤旁人插话和识别残句，网络差时可能忽略整句）</label><select id="aiturn"><option value="0">server_vad（默认）</option><option value="1">smart_turn_v2</option></select>
+<label>语音检测模式（server_vad：检测到说话就回答；smart_turn_v2：会过滤旁人插话和识别残句，网络差时可能忽略整句）</label><select id="aiturn"><option value="1">smart_turn_v2（默认，推荐）</option><option value="0">server_vad（不滤残句，网络差时备选）</option></select>
 <label><input id="aisearch" type="checkbox" style="width:auto;margin-right:6px"> 联网搜索（让小安在需要时联网查询天气、资讯等，默认开启）</label>
 <label>酒店 ID（可选，platformId。填写后开机自动拉取酒店知识库，小安可直接回答早餐、退房、设施、周边等问题）</label><input id="hotelid" placeholder="例如 701，留空则不启用"><div class="muted" id="kbstat"></div>
 <label>本机附加信息（附加到提示词，例如酒店名、Wi-Fi 名称；酒店政策的正式回答请交给前台客服 AI）</label><input id="aiextra" placeholder="军阅国际酒店，Wi-Fi: Junyue-Guest / 密码 88888888">

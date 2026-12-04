@@ -108,9 +108,9 @@
 // "pcm16" = 24 kHz 原始 PCM（约 64 KB/s，ESP32 的 TCP 接收窗口只能拉到 1 倍速左右，网络稍差就卡顿）
 #define VOICE_OUTPUT_FORMAT  "mp3"
 // 语音检测模式，网页可改（0 = server_vad, 1 = smart_turn_v2）。
-// server_vad：只要检测到说话就回答；上传丢包把句子切碎时会答残句。
-// smart_turn_v2：结合语义过滤旁人插话/无意义残句，网络差时可能整句被忽略。
-#define DEF_AI_TURN       0
+// smart_turn_v2：结合语义过滤旁人插话/无意义残句，推荐；上传丢包把句子切碎时可能整句被忽略。
+// server_vad：只要检测到说话就回答，会答残句，可作为网络很差时的备选。
+#define DEF_AI_TURN       1
 #define VOICE_CONNECT_TIMEOUT_MS 15000
 #define VOICE_PREROLL_MS     240
 
