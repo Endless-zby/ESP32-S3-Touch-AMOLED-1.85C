@@ -32,6 +32,7 @@ struct Settings {
   uint32_t aiOutRate;
   uint16_t aiIdleSec;  // sleep after this many seconds of silence
   bool aiSearch;       // 联网搜索: enable the model's web search
+  uint8_t aiTurn;      // 0 = server_vad, 1 = smart_turn_v2
   String hotelId;      // 酒店 ID (platformId). Empty = no hotel knowledge base.
 
   void load();

@@ -41,6 +41,7 @@ Stats s_st = {};
 // ---- mic ring: 16 kHz int16, 2 s (oldest dropped beyond 800 ms of backlog) ----
 const int MIC_CAP = 16000 * 2;
 const int MIC_MAX_BACKLOG = 16000 * 4 / 5;   // 800 ms
+const int MIC_CHUNK = 1280;                  // samples per input_audio_buffer.append (80 ms)
 int16_t *s_mic = nullptr; int s_micHead = 0, s_micCount = 0;
 // ---- play ring: int16 at outRate, 4 s ----
 int s_playCap = 0;
@@ -198,7 +199,9 @@ String sessionUpdateJson() {
   if (s_cfg.voice.length()) j += "\"voice\":\"" + jsonEscape(s_cfg.voice) + "\",";
   j += "\"instructions\":\"" + jsonEscape(s_cfg.instructions) + "\",";
   j += "\"input_audio_format\":\"pcm16\",\"output_audio_format\":\"" + String(s_outMp3 ? "mp3" : "pcm16") + "\",";
-  j += "\"turn_detection\":{\"type\":\"" VOICE_TURN_DETECTION "\"},";
+  j += "\"turn_detection\":{\"type\":\"";
+  j += (s_cfg.turnDetection == 1) ? "smart_turn_v2" : "server_vad";
+  j += "\"},";
   if (s_cfg.toolsJson.length()) j += "\"tools\":" + s_cfg.toolsJson + ",\"tool_choice\":\"auto\",";
   // 联网搜索: the model decides per turn whether to search; enable_source adds
   // citation metadata to the result. Works alongside function calling on
@@ -445,9 +448,13 @@ void onWsEvent(WStype_t t, uint8_t *payload, size_t len) {
 uint32_t s_sendMaxUs = 0, s_sendSlow = 0, s_hookSends = 0, s_sendBusy = 0;   // upload timing diagnostics
 
 bool sendMicChunk() {
-  // 40 ms of 16 kHz PCM per append (small frames keep the TLS/WS send buffers
-  // small: internal RAM is the scarce resource during a session)
-  const int N = 640;
+  // 80 ms of 16 kHz PCM per append. lwIP's send buffer is only 5.7 KB and the
+  // server delays its ACKs when it has nothing to send back (MP3 downlink idle
+  // while the device plays from its buffer): 40 ms appends (1.7 KB = one full
+  // TCP segment + a runt) sat behind the 200 ms delayed-ACK timer, three per
+  // 200 ms, below real time -> micdrop. 80 ms appends are two full segments,
+  // which the receiver must ACK at once.
+  const int N = MIC_CHUNK;
   if (ESP.getFreeHeap() < 24000) return false;   // back-pressure: skip this round, the ring keeps the audio
   // The socket is reported writable only a fraction of the time (the server
   // streams 26 KB audio frames over the same connection, and the public uplink
@@ -540,7 +547,7 @@ void voiceTask(void *) {
       const uint32_t t0 = millis();
       do {
         s_ws.loop();
-        if (s_sessionReady && s_ws.isConnected() && s_micCount >= 640) sendMicChunk();
+        if (s_sessionReady && s_ws.isConnected() && s_micCount >= MIC_CHUNK) sendMicChunk();
       } while (s_ws.rxAvailable() > 0 && millis() - t0 < 40);
     }
     if (s_outMp3 && s_mp3Len > s_mp3Head) mp3Drain();   // paced decode of parked audio
@@ -556,7 +563,7 @@ void voiceTask(void *) {
     if (s_sessionReady && s_ws.isConnected()) {
       // catch up on any backlog (up to 160 ms of audio per tick), stop at the
       // first chunk the socket will not take
-      for (int i = 0; i < 4 && s_micCount >= 640; i++) if (!sendMicChunk()) break;
+      for (int i = 0; i < 4 && s_micCount >= MIC_CHUNK; i++) if (!sendMicChunk()) break;
       static uint32_t lastTxLog = 0, minInt = 0xFFFFFFFF;
       const uint32_t hi = heap_caps_get_free_size(MALLOC_CAP_INTERNAL);
       if (hi < minInt) minInt = hi;
@@ -578,7 +585,7 @@ void voiceTask(void *) {
     }
     // Poll fast while audio is queued: the send direction is only briefly
     // writable, and a 10 ms tick would miss most of those windows.
-    vTaskDelay(pdMS_TO_TICKS(s_micCount > 640 ? 2 : 10));
+    vTaskDelay(pdMS_TO_TICKS(s_micCount > MIC_CHUNK ? 2 : 10));
   }
   WebSockets::idleHook = nullptr;
   s_ws.disconnect();

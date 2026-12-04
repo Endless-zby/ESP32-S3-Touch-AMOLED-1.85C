@@ -32,6 +32,7 @@ struct Config {
   uint32_t outRate = 24000;   // expected PCM rate of response.audio.delta
   String toolsJson;     // JSON array of tool definitions
   bool enableSearch = false;  // 联网搜索: session.update enable_search
+  uint8_t turnDetection = 0;  // 0 = server_vad, 1 = smart_turn_v2
 };
 
 bool begin(const Config &cfg);   // connect + configure the session (async)
